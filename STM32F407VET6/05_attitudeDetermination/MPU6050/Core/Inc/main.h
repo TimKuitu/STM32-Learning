@@ -59,6 +59,11 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 
 /* USER CODE BEGIN Private defines */
+#define UART_KEY_Pin GPIO_PIN_0
+#define UART_KEY_GPIO_Port GPIOA
+/* External 10k pull-up to 3.3V; pressing connects PA0 to GND. */
+#define UART_KEY_ACTIVE_STATE GPIO_PIN_RESET
+#define UART_KEY_PULL GPIO_NOPULL
 
 /* USER CODE END Private defines */
 

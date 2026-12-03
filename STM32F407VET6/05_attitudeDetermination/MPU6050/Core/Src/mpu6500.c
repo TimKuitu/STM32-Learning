@@ -1,5 +1,6 @@
 
 #include "mpu6500.h"
+#include <math.h>
 
 #define MPU6500_ID 0x70
 
@@ -192,9 +193,9 @@ void MPU6500_ConvertData(MPU6500_Data_t* data) {
     }
 
     /* 加速度：LSB 转换为 g */
-    data->Accel_X_g = data->Accel_X / 16384.0f;
-    data->Accel_Y_g = data->Accel_Y / 16384.0f;
-    data->Accel_Z_g = data->Accel_Z / 16384.0f;
+    data->Accel_X_g = ((float)data->Accel_X - data->Accel_Bias_X) / 16384.0f;
+    data->Accel_Y_g = ((float)data->Accel_Y - data->Accel_Bias_Y) / 16384.0f;
+    data->Accel_Z_g = ((float)data->Accel_Z - data->Accel_Bias_Z) / 16384.0f;
 
     /* 角速度：LSB 转换为 °/s */
     /* 陀螺仪零偏补偿 + 物理量转换 */
@@ -258,5 +259,38 @@ HAL_StatusTypeDef MPU6500_CalibrateGyro(
     data->Gyro_Bias_Z =
             (float)sum_z / (float)samples;
 
+    return HAL_OK;
+}
+
+/* Caller must ensure a level surface, Z up. Coarse checks cannot prove level.
+ * Commit all offsets only after successful acquisition and validation. */
+HAL_StatusTypeDef MPU6500_CalibrateAccelLevel(I2C_HandleTypeDef* hi2c,
+        MPU6500_Data_t* data, uint16_t samples) {
+    float mean[3] = {0}, m2[3] = {0};
+    if (hi2c == NULL || data == NULL || samples < 100U) return HAL_ERROR;
+    for (uint16_t i = 0; i < samples; ++i) {
+        HAL_StatusTypeDef status = MPU6500_ReadRaw(hi2c, data);
+        if (status != HAL_OK) return status;
+        float value[3] = {data->Accel_X / 16384.0f,
+                         data->Accel_Y / 16384.0f, data->Accel_Z / 16384.0f};
+        if (fabsf((data->Gyro_X - data->Gyro_Bias_X) / 131.0f) > 3.0f ||
+            fabsf((data->Gyro_Y - data->Gyro_Bias_Y) / 131.0f) > 3.0f ||
+            fabsf((data->Gyro_Z - data->Gyro_Bias_Z) / 131.0f) > 3.0f) return HAL_ERROR;
+        for (unsigned a = 0; a < 3; ++a) {
+            float delta = value[a] - mean[a];
+            mean[a] += delta / (float)(i + 1U);
+            m2[a] += delta * (value[a] - mean[a]);
+        }
+        HAL_Delay(10);
+    }
+    /* Standard deviation <= 0.02g, gross pose error <= 0.15g. */
+    for (unsigned a = 0; a < 3; ++a) {
+        if (m2[a] / (float)(samples - 1U) > 0.0004f) return HAL_ERROR;
+    }
+    if (fabsf(mean[0]) > 0.15f || fabsf(mean[1]) > 0.15f ||
+        fabsf(mean[2] - 1.0f) > 0.15f) return HAL_ERROR;
+    data->Accel_Bias_X = mean[0] * 16384.0f;
+    data->Accel_Bias_Y = mean[1] * 16384.0f;
+    data->Accel_Bias_Z = (mean[2] - 1.0f) * 16384.0f;
     return HAL_OK;
 }

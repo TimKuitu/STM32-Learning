@@ -47,6 +47,11 @@ typedef struct
 
     float Temperature_C;
 
+    /* Accelerometer offsets in raw LSB; zero before calibration. */
+    float Accel_Bias_X;
+    float Accel_Bias_Y;
+    float Accel_Bias_Z;
+
     float Gyro_Bias_X;
     float Gyro_Bias_Y;
     float Gyro_Bias_Z;
@@ -58,5 +63,8 @@ HAL_StatusTypeDef MPU6500_ReadRaw(I2C_HandleTypeDef* hi2c, MPU6500_Data_t* data)
 void MPU6500_ConvertData(MPU6500_Data_t* data);
 
 HAL_StatusTypeDef MPU6500_CalibrateGyro(I2C_HandleTypeDef* hi2c, MPU6500_Data_t* data, uint16_t samples);
+
+/* Known level pose ONLY: X=0g, Y=0g, Z=+1g. Offsets, not scale calibration. */
+HAL_StatusTypeDef MPU6500_CalibrateAccelLevel(I2C_HandleTypeDef* hi2c, MPU6500_Data_t* data, uint16_t samples);
 
 #endif

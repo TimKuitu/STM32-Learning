@@ -65,3 +65,66 @@ uint8_t Attitude_CalcAccelAngles(
 
     return 1;
 }
+
+/*
+ * 初始化陀螺仪积分角度
+ *
+ * 使用加速度计角度作为初始值，
+ * 避免陀螺仪积分角度从 0 开始造成初始差异。
+ */
+void Attitude_InitGyroAngles(
+        Attitude_t* attitude,
+        float pitch,
+        float roll) {
+    if (attitude == 0) {
+        return;
+    }
+
+    attitude->Pitch_Gyro = pitch;
+    attitude->Roll_Gyro = roll;
+    attitude->Pitch=pitch; attitude->Roll=roll; attitude->Yaw=0;
+}
+
+/*
+ * 陀螺仪角速度积分
+ *
+ * gyro_x : X轴角速度，单位 °/s
+ * gyro_y : Y轴角速度，单位 °/s
+ * dt     : 实际采样间隔，单位 s
+ */
+uint8_t Attitude_UpdateGyro(float gyro_x, float gyro_y, float dt, Attitude_t* attitude) {
+    if (attitude == 0) {
+        return 0;
+    }
+
+    /* 防止异常时间间隔 */
+    if (dt <= 0.0f || dt > 0.2f) {
+        return 0;
+    }
+
+    /*
+     * Pitch 使用 Y 轴陀螺仪
+     * Roll 使用 X 轴陀螺仪
+     */
+    attitude->Pitch_Gyro += gyro_y * dt;
+
+    attitude->Roll_Gyro += gyro_x * dt;
+
+    return 1;
+}
+
+/* Euler complementary filter; intended for moderate tilt, |pitch| < 80 deg. */
+static float wrap(float v) { return remainderf(v,360.0f); }
+uint8_t Attitude_UpdateComplementary(float gx,float gy,float gz,float dt,uint8_t valid,Attitude_t *a) {
+ if(!a || !isfinite(dt)||dt<=0||dt>0.2f||!isfinite(gx)||!isfinite(gy)||!isfinite(gz)) return 0;
+ float r=a->Roll/ RAD_TO_DEG,p=a->Pitch/RAD_TO_DEG;
+ if(fabsf(cosf(p))<0.173648f) return 0;
+ float roll=a->Roll+(gx+sinf(r)*tanf(p)*gy+cosf(r)*tanf(p)*gz)*dt;
+ float pitch=a->Pitch+(cosf(r)*gy-sinf(r)*gz)*dt;
+ a->Yaw=wrap(a->Yaw+(sinf(r)*gy+cosf(r)*gz)/cosf(p)*dt);
+ float k=dt/(0.5f+dt);
+ if(valid && a->Accel_Magnitude>0.85f && a->Accel_Magnitude<1.15f) {
+ roll+=k*wrap(a->Roll_Acc-roll); pitch+=k*wrap(a->Pitch_Acc-pitch);
+ }
+ a->Roll=wrap(roll); a->Pitch=wrap(pitch); return 1;
+}

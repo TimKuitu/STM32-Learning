@@ -26,10 +26,8 @@
 /* USER CODE BEGIN Includes */
 #include "mpu6500.h"
 #include "attitude.h"
-
 #include <stdio.h>
 #include <stdarg.h>
-
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -39,6 +37,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* Enable ONLY on a verified level surface, sensor Z up. RAM-only offsets. */
+#define MPU6500_ACCEL_LEVEL_CALIBRATION 0
 
 /* USER CODE END PD */
 
@@ -53,6 +53,12 @@
 MPU6500_Data_t mpu_data;
 uint8_t mpu_who_am_i = 0;
 static uint8_t mpu_ready = 0;
+static uint8_t uart_output_enabled = 1;
+static uint8_t recalibration_requested = 0;
+static float gyro_sum[3] = {0};
+static float accel_sum[3] = {0};
+static uint32_t imu_sample_count = 0;
+static uint32_t gyro_test_start = 0;
 
 Attitude_t attitude;
 
@@ -61,12 +67,53 @@ Attitude_t attitude;
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
+void UART_Printf(const char* format, ...);
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static HAL_StatusTypeDef CalibrateSensors(void) {
+    HAL_StatusTypeDef status = MPU6500_CalibrateGyro(&hi2c1, &mpu_data, 500);
+#if MPU6500_ACCEL_LEVEL_CALIBRATION
+    if (status == HAL_OK) {
+        UART_Printf("Accel calibration: LEVEL, Z UP, keep still!\r\n");
+        status = MPU6500_CalibrateAccelLevel(&hi2c1, &mpu_data, 300);
+        UART_Printf("Accel bias RAW: X=%.2f Y=%.2f Z=%.2f\r\n",
+                    mpu_data.Accel_Bias_X, mpu_data.Accel_Bias_Y, mpu_data.Accel_Bias_Z);
+    }
+#endif
+    return status;
+}
+
+/* Poll once per loop; a held button only toggles once. */
+static void UART_KeyPoll(void) {
+    static GPIO_PinState last_raw = GPIO_PIN_SET;
+    static GPIO_PinState stable = GPIO_PIN_SET;
+    static uint32_t changed_at = 0;
+    GPIO_PinState raw = HAL_GPIO_ReadPin(UART_KEY_GPIO_Port, UART_KEY_Pin);
+    uint32_t now = HAL_GetTick();
+
+    if (raw != last_raw) {
+        last_raw = raw;
+        changed_at = now;
+    }
+    if (raw != stable && (uint32_t)(now - changed_at) >= 30U) {
+        stable = raw;
+        if (stable == UART_KEY_ACTIVE_STATE) {
+            if (uart_output_enabled) {
+                uart_output_enabled = 0;
+            } else {
+                recalibration_requested = 1;
+            }
+        }
+    }
+}
+
 void UART_Printf(const char* format, ...) {
+    if (!uart_output_enabled) {
+        return;
+    }
     char buffer[128];
 
     va_list args;
@@ -81,7 +128,7 @@ void UART_Printf(const char* format, ...) {
     va_end(args);
 
     if (len > 0) {
-        if (len >= sizeof(buffer))
+        if (len >= (int)sizeof(buffer))
             len = sizeof(buffer) - 1;
 
         HAL_UART_Transmit(
@@ -92,6 +139,18 @@ void UART_Printf(const char* format, ...) {
     }
 }
 
+/* 初始化 DWT 周期计数器 */
+static void DWT_Init(void) {
+    /* 使能 DWT */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+
+    /* 清零计数器 */
+    DWT->CYCCNT = 0;
+
+    /* 使能周期计数 */
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -100,6 +159,11 @@ void UART_Printf(const char* format, ...) {
   */
 int main(void) {
     /* USER CODE BEGIN 1 */
+    uint32_t last_cycle = 0;
+    uint32_t current_cycle = 0;
+    uint32_t print_cycle = 0;
+    float dt = 0.0f;
+    uint8_t attitude_ready = 0;
 
     /* USER CODE END 1 */
 
@@ -116,7 +180,7 @@ int main(void) {
     SystemClock_Config();
 
     /* USER CODE BEGIN SysInit */
-
+    DWT_Init();
     /* USER CODE END SysInit */
 
     /* Initialize all configured peripherals */
@@ -130,6 +194,8 @@ int main(void) {
     UART_Printf("================================\r\n");
     UART_Printf("    STM32 MPU6500 TEST\r\n");
     UART_Printf("================================\r\n");
+
+    UART_Printf("SystemCoreClock = %lu Hz\r\n", (unsigned long)SystemCoreClock);
 
     UART_Printf("MPU6500 Initializing...\r\n");
 
@@ -149,7 +215,6 @@ int main(void) {
         status = MPU6500_Init(&hi2c1);
 
         if (status == HAL_OK) {
-            mpu_ready = 1;
             UART_Printf("MPU6500 Ready!\r\n");
 
             UART_Printf("\r\n");
@@ -160,12 +225,10 @@ int main(void) {
             /* 等待传感器和模块稳定 */
             HAL_Delay(1000);
 
-            status = MPU6500_CalibrateGyro(
-                    &hi2c1,
-                    &mpu_data,
-                    500);
+            status = CalibrateSensors();
 
             if (status == HAL_OK) {
+                mpu_ready = 1;
                 UART_Printf("Calibration Success!\r\n");
 
                 UART_Printf(
@@ -191,69 +254,156 @@ int main(void) {
         UART_Printf("HAL Status = %d\r\n", (int)status);
     }
 
+    /* Start the measurement window after startup calibration and messages. */
+    gyro_test_start = HAL_GetTick();
     /* USER CODE END 2 */
 
     /* Infinite loop */
     /* USER CODE BEGIN WHILE */
     while (1) {
-        /* 初始化未成功时，不读取未配置的传感器。复位后重新检测。 */
-        if (!mpu_ready) {
+        UART_KeyPoll();
+        if (recalibration_requested) {
+            recalibration_requested = 0;
+            uart_output_enabled = 1;
+            mpu_ready = 0;
+            attitude_ready = 0;
+            attitude = (Attitude_t){0};
+            dt = 0.0f;
+            for (unsigned a = 0; a < 3; ++a) {
+                gyro_sum[a] = accel_sum[a] = 0.0f;
+            }
+            imu_sample_count = 0;
+
+            UART_Printf("Recalibrating: keep sensor still!\r\n");
+            /* Allow the vibration from pressing the button to settle. */
             HAL_Delay(1000);
+            status = MPU6500_Init(&hi2c1);
+            if (status == HAL_OK) {
+                status = CalibrateSensors();
+            }
+            last_cycle = DWT->CYCCNT;
+            current_cycle = last_cycle;
+            print_cycle = last_cycle;
+            if (status == HAL_OK) {
+                mpu_ready = 1;
+                UART_Printf("Calibration Success!\r\n");
+                /* The next valid sample resets the initial attitude. */
+            } else {
+                UART_Printf("Calibration Failed! Press PA0 to retry.\r\n");
+                uart_output_enabled = 0;
+            }
+            /* Restart the window after button-triggered recalibration. */
+            gyro_test_start = HAL_GetTick();
+        }
+        if (!mpu_ready) {
+            HAL_Delay(10);
             continue;
         }
 
-        HAL_StatusTypeDef status;
-
-        /* 第一步：读取六轴数据 */
-        status = MPU6500_ReadRaw(
-                &hi2c1,
-                &mpu_data);
-
-        if (status == HAL_OK) {
-            /* 第二步：转换物理量并补偿陀螺仪零偏 */
+        /* 1. 读取 MPU6500 */
+        if (MPU6500_ReadRaw(&hi2c1, &mpu_data) == HAL_OK) {
+            /* 2. 转换物理量，自动减去陀螺仪零偏 */
             MPU6500_ConvertData(&mpu_data);
 
-            /* 第三步：计算加速度计姿态角 */
-            if (Attitude_CalcAccelAngles(
-                        mpu_data.Accel_X_g,
-                        mpu_data.Accel_Y_g,
-                        mpu_data.Accel_Z_g,
+            /* Diagnostic means: keep still to interpret gyro mean as bias.
+             * Acceleration means are BEFORE offset compensation. */
+            gyro_sum[0] += mpu_data.Gyro_X_dps;
+            gyro_sum[1] += mpu_data.Gyro_Y_dps;
+            gyro_sum[2] += mpu_data.Gyro_Z_dps;
+            accel_sum[0] += mpu_data.Accel_X / 16384.0f;
+            accel_sum[1] += mpu_data.Accel_Y / 16384.0f;
+            accel_sum[2] += mpu_data.Accel_Z / 16384.0f;
+            imu_sample_count++;
+            if ((uint32_t)(HAL_GetTick() - gyro_test_start) >= 10000U) {
+                float count = (float)imu_sample_count;
+                UART_Printf("GYRO_X_10S_AVG: %.6f dps\r\n", gyro_sum[0] / count);
+                UART_Printf("GYRO_Y_10S_AVG: %.6f dps\r\n", gyro_sum[1] / count);
+                UART_Printf("GYRO_Z_10S_AVG: %.6f dps\r\n", gyro_sum[2] / count);
+                UART_Printf("ACCEL_RAW_10S_AVG: X=%.6f Y=%.6f Z=%.6f g\r\n",
+                            accel_sum[0] / count, accel_sum[1] / count, accel_sum[2] / count);
+                for (unsigned a = 0; a < 3; ++a) {
+                    gyro_sum[a] = accel_sum[a] = 0.0f;
+                }
+                imu_sample_count = 0;
+                gyro_test_start = HAL_GetTick();
+            }
+
+            /* 3. 计算加速度计角度 */
+            uint8_t accel_valid = Attitude_CalcAccelAngles(
+                    mpu_data.Accel_X_g,
+                    mpu_data.Accel_Y_g,
+                    mpu_data.Accel_Z_g,
+                    &attitude);
+
+            /* Initialize from the first valid sample after calibration. */
+            if (!attitude_ready) {
+                if (accel_valid) {
+                    Attitude_InitGyroAngles(
+                            &attitude, attitude.Pitch_Acc, attitude.Roll_Acc);
+                    last_cycle = DWT->CYCCNT;
+                    print_cycle = last_cycle;
+                    attitude_ready = 1;
+                    UART_Printf("Gyro Integration Ready!\r\n");
+                }
+                HAL_Delay(10);
+                continue;
+            }
+
+            /* 4. 获取实际时间间隔 */
+            current_cycle = DWT->CYCCNT;
+
+            dt = (float)(uint32_t)(current_cycle - last_cycle) / (float)SystemCoreClock;
+
+            last_cycle = current_cycle;
+
+            Attitude_UpdateComplementary(mpu_data.Gyro_X_dps, mpu_data.Gyro_Y_dps, mpu_data.Gyro_Z_dps, dt, accel_valid, &attitude);
+            /* 5. 陀螺仪角速度积分 */
+            if (!Attitude_UpdateGyro(
+                        mpu_data.Gyro_X_dps,
+                        mpu_data.Gyro_Y_dps,
+                        dt,
                         &attitude)) {
-                /* 第四步：串口输出 */
-                UART_Printf(
-                        "ACC: X=%.3f Y=%.3f Z=%.3f g\r\n",
-                        mpu_data.Accel_X_g,
-                        mpu_data.Accel_Y_g,
-                        mpu_data.Accel_Z_g);
+                UART_Printf("Invalid dt: %.6f\r\n", dt);
+            }
+
+            /* 6. 每隔约100ms打印一次 */
+            if ((uint32_t)(current_cycle - print_cycle) >= (SystemCoreClock / 10U)) {
+                print_cycle = current_cycle;
+
+                /* Latest integration interval, in milliseconds (CH7). */
+                float dt_ms = dt * 1000.0f;
+
+                /* VOFA+ FireWater 数据输出 */
 
                 UART_Printf(
-                        "PITCH_ACC: %.2f deg\r\n",
-                        attitude.Pitch_Acc);
+                        "imu:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\r\n",
 
-                UART_Printf(
-                        "ROLL_ACC: %.2f deg\r\n",
-                        attitude.Roll_Acc);
+                        attitude.Pitch_Acc,   // CH0
+                        attitude.Pitch_Gyro,  // CH1
+                        attitude.Roll_Acc,    // CH2
+                        attitude.Roll_Gyro,   // CH3
 
-                UART_Printf(
-                        "ACC_MAG: %.3f g\r\n\r\n",
-                        attitude.Accel_Magnitude);
-            } else {
-                UART_Printf("Invalid Accel Data!\r\n");
+                        mpu_data.Gyro_Y_dps,  // CH4
+                        mpu_data.Gyro_X_dps,  // CH5
+
+                        attitude.Accel_Magnitude,  // CH6
+
+                        dt_ms, attitude.Pitch, attitude.Roll, attitude.Yaw // CH7..10
+                );
             }
         } else {
-            UART_Printf(
-                    "MPU6500 Read Error: %d\r\n",
-                    (int)status);
-        }
+            UART_Printf("MPU6500 Read Error!\r\n");
 
-        HAL_Delay(100);
+            /* Discard the failed interval; resume timing at the next valid sample. */
+            last_cycle = DWT->CYCCNT;
+        }
+        HAL_Delay(10);
         /* USER CODE END WHILE */
 
         /* USER CODE BEGIN 3 */
     }
     /* USER CODE END 3 */
 }
-
 /**
   * @brief System Clock Configuration
   * @retval None
@@ -322,7 +472,7 @@ void Error_Handler(void) {
 void assert_failed(uint8_t* file, uint32_t line) {
     /* USER CODE BEGIN 6 */
     /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+ ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
     /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */

@@ -47,6 +47,14 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+  GPIO_InitTypeDef key_config = {0};
+  key_config.Pin = UART_KEY_Pin;
+  key_config.Mode = GPIO_MODE_INPUT;
+  key_config.Pull = UART_KEY_PULL;
+  HAL_GPIO_Init(UART_KEY_GPIO_Port, &key_config);
+  /* USER CODE END MX_GPIO_Init_2 */
+
 }
 
 /* USER CODE BEGIN 2 */
