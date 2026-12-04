@@ -132,7 +132,7 @@ int main(void) {
         /* USER CODE BEGIN 3 */
         int count = Read_Encoder();
         int a = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_3) == GPIO_PIN_SET;
-        int b = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_5) == GPIO_PIN_SET;
+        int b = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_15) == GPIO_PIN_SET;
         char line[sizeof "encoder:-32768 A:1 B:1\r\n"];
         int length = snprintf(line, sizeof line, "encoder:%d A:%d B:%d\r\n", count, a, b);
         for (int i = 0; i < length; ++i) {

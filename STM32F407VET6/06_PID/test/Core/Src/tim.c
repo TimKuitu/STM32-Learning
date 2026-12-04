@@ -38,7 +38,7 @@ void HAL_TIM_Encoder_MspInit(TIM_HandleTypeDef *htim)
         gpio.Pull = GPIO_PULLUP;
         gpio.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
         gpio.Alternate = GPIO_AF1_TIM2;
-        gpio.Pin = GPIO_PIN_5; // Encoder B, TIM2_CH1
+        gpio.Pin = GPIO_PIN_15; // Encoder B, TIM2_CH1
         HAL_GPIO_Init(GPIOA, &gpio);
         gpio.Pin = GPIO_PIN_3; // Encoder A, TIM2_CH2
         HAL_GPIO_Init(GPIOB, &gpio);
