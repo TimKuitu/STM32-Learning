@@ -22,6 +22,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "motor.h"
+#include "encoder.h"
 
 /* USER CODE END Includes */
 
@@ -32,6 +34,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define ENCODER_SAMPLE_PERIOD_MS 100U
 
 /* USER CODE END PD */
 
@@ -43,6 +46,8 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+volatile int16_t encoder_delta; /* Inspect with the debugger. */
+volatile int32_t encoder_counts_per_second;
 
 /* USER CODE END PV */
 
@@ -54,6 +59,40 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void Motor_TestStep(uint32_t now, uint32_t* step_start, uint8_t* step) {
+    uint32_t elapsed = now - *step_start;
+    switch (*step) {
+    case 0:
+        if (elapsed >= 2000U) {
+            Motor_Forward();
+            *step_start = HAL_GetTick();
+            ++*step;
+        }
+        break;
+    case 1:
+        if (elapsed >= 1000U) {
+            Motor_Stop();
+            *step_start = HAL_GetTick();
+            ++*step;
+        }
+        break;
+    case 2:
+        if (elapsed >= 1000U) {
+            Motor_Backward();
+            *step_start = HAL_GetTick();
+            ++*step;
+        }
+        break;
+    case 3:
+        if (elapsed >= 1000U) {
+            Motor_Stop();
+            ++*step;
+        }
+        break;
+    default:
+        break;
+    }
+}
 
 /* USER CODE END 0 */
 
@@ -85,6 +124,7 @@ int main(void) {
     /* Initialize all configured peripherals */
     MX_GPIO_Init();
     /* USER CODE BEGIN 2 */
+    Motor_Init();
     GPIO_InitTypeDef led_gpio = {0};
     __HAL_RCC_GPIOD_CLK_ENABLE();
     HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
@@ -94,6 +134,12 @@ int main(void) {
     led_gpio.Pull = GPIO_NOPULL;
     led_gpio.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(GPIOD, &led_gpio);
+
+    Encoder_Init();
+    uint32_t test_start = HAL_GetTick();
+    uint32_t encoder_sample = test_start;
+    uint32_t led_tick = test_start;
+    uint8_t test_step = 0;
     /* USER CODE END 2 */
 
     /* Infinite loop */
@@ -102,8 +148,19 @@ int main(void) {
         /* USER CODE END WHILE */
 
         /* USER CODE BEGIN 3 */
-        HAL_Delay(500);
-        HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_14);
+        uint32_t now = HAL_GetTick();
+        uint32_t encoder_elapsed_ms = now - encoder_sample;
+        if (encoder_elapsed_ms >= ENCODER_SAMPLE_PERIOD_MS) {
+            encoder_sample = now;
+            int16_t delta = Encoder_ReadDelta();
+            encoder_delta = delta;
+            encoder_counts_per_second = (int32_t)delta * 1000 / (int64_t)encoder_elapsed_ms;
+        }
+        Motor_TestStep(now, &test_start, &test_step);
+        if (now - led_tick >= 500U) {
+            led_tick = now;
+            HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_14);
+        }
     }
     /* USER CODE END 3 */
 }
