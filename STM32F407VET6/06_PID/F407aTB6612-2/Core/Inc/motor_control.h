@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #ifndef MOTOR_OPEN_LOOP_TEST
-#define MOTOR_OPEN_LOOP_TEST 1
+#define MOTOR_OPEN_LOOP_TEST 0
 #endif
 #ifndef MOTOR_PID_TEST
 #define MOTOR_PID_TEST 0
@@ -12,7 +12,7 @@
 
 /* 用开环验证当前接线在两个方向的反馈符号之后才改成 1。 */
 #ifndef MOTOR_PID_DIRECTION_VERIFIED
-#define MOTOR_PID_DIRECTION_VERIFIED 0
+#define MOTOR_PID_DIRECTION_VERIFIED 1
 #endif
 
 #define SPEED_TARGET_RPM 50.0f
